@@ -118,8 +118,8 @@ body { font-family: 'Segoe UI', sans-serif; background: #0f1117; color: #e0e0e0;
 <div class="topbar">
   <div style="font-size:1.25em">⚽</div>
   <h1>Analizator Meczów</h1>
-  <button onclick="showCouponOfDay()" style="background:#1a3a1a;border:1px solid #2a5a2a;color:#2ecc71;border-radius:6px;padding:5px 9px;font-size:0.72em;font-weight:600;cursor:pointer;white-space:nowrap">🏆</button>
-  <button onclick="showDiary()" style="background:#1a2a3a;border:1px solid #2a4a6a;color:#5aacf5;border-radius:6px;padding:5px 9px;font-size:0.72em;font-weight:600;cursor:pointer;white-space:nowrap">📒</button>
+  <button onclick="showCouponOfDay()" style="background:#1a3a1a;border:1px solid #2a5a2a;color:#2ecc71;border-radius:6px;padding:5px 8px;font-size:0.75em;font-weight:600;cursor:pointer">🏆</button>
+  <button onclick="showDiary()" style="background:#1a2a3a;border:1px solid #2a4a6a;color:#5aacf5;border-radius:6px;padding:5px 8px;font-size:0.75em;font-weight:600;cursor:pointer">📒</button>
   <div class="spinner" id="spinner"></div>
   <div class="status" id="statusBar">Gotowy</div>
 </div>
@@ -193,475 +193,6 @@ const LEAGUE_MAP = {
   "copa del rey":"soccer_spain_copa_del_rey","league 1":"soccer_england_league1",
   "league 2":"soccer_england_league2","nations league":"soccer_uefa_nations_league",
   "nations":"soccer_uefa_nations_league",
-  "ekstraklasa":"soccer_poland_ekstraklasa","polska":"soccer_poland_ekstraklasa",
-  "pko ekstraklasa":"soccer_poland_ekstraklasa",
-  "eliteserien":"soccer_norway_eliteserien","allsvenskan":"soccer_sweden_allsvenskan",
-  "super league greece":"soccer_greece_super_league",
-  "primeira liga":"soccer_portugal_primeira_liga",
-  "scottish premiership":"soccer_spl","scotland":"soccer_spl",
-  "copa libertadores":"soccer_conmebol_copa_libertadores",
-  "brasileirao":"soccer_brazil_campeonato","mls":"soccer_usa_mls",
-  "liga mx":"soccer_mexico_ligamx","super lig":"soccer_turkey_super_lig",
-};
-
-let currentMatch = null;
-let analysisHistory = [];
-let chatHistory = [];
-let searchCtx = "";
-let oddsData = null;
-
-// ZAKŁADKI
-function switchTab(name) {
-  ["analysis","chat","history"].forEach(t => {
-    document.getElementById("tab-"+t).classList.toggle("active", t===name);
-    const el = document.getElementById("panel-"+t);
-    if (t==="chat") { el.style.display=(t===name)?"flex":"none"; el.classList.toggle("active",t===name); }
-    else el.classList.toggle("active", t===name);
-  });
-  if (name==="chat") { const m=document.getElementById("chatMsgs"); m.scrollTop=m.scrollHeight; }
-}
-
-// ODDS API
-async function fetchOdds(home, away, leagueHint) {
-  let sportKey = null;
-  if (leagueHint) {
-    const hint = leagueHint.toLowerCase();
-    for (const [k,v] of Object.entries(LEAGUE_MAP)) {
-      if (hint.includes(k)) { sportKey = v; break; }
-    }
-  }
-  const sportsToCheck = sportKey ? [sportKey] : [
-    "soccer_spain_la_liga","soccer_epl","soccer_italy_serie_a","soccer_germany_bundesliga",
-    "soccer_france_ligue_one","soccer_spain_segunda_division","soccer_netherlands_eredivisie",
-    "soccer_efl_champ","soccer_uefa_champs_league","soccer_uefa_europa_league",
-    "soccer_england_league1","soccer_england_league2","soccer_uefa_nations_league",
-    "soccer_poland_ekstraklasa"
-  ];
-  const homeLow = home.toLowerCase();
-  const awayLow = away.toLowerCase();
-  for (const sport of sportsToCheck) {
-    try {
-      const res = await fetch(`${ODDS_URL}/sports/${sport}/odds/?apiKey=${ODDS_KEY}&regions=eu&markets=h2h,totals&oddsFormat=decimal`);
-      if (!res.ok) continue;
-      const matches = await res.json();
-      const match = matches.find(m => {
-        const ht = m.home_team.toLowerCase();
-        const at = m.away_team.toLowerCase();
-        return (ht.includes(homeLow)||homeLow.includes(ht.split(" ")[0])) &&
-               (at.includes(awayLow)||awayLow.includes(at.split(" ")[0]));
-      });
-      if (match) return { match, sport };
-    } catch(e) { continue; }
-  }
-  return null;
-}
-
-function oddsToProb(odds) { return (1/odds)*100; }
-function removeVig(probs) { const t=probs.reduce((a,b)=>a+b,0); return probs.map(p=>(p/t)*100); }
-
-function processOdds(match) {
-  const h2hOdds = {}, totalsOdds = {};
-  for (const bookie of match.bookmakers) {
-    const h2h = bookie.markets.find(m=>m.key==="h2h");
-    const tot = bookie.markets.find(m=>m.key==="totals");
-    if (h2h) for (const o of h2h.outcomes) {
-      if (!h2hOdds[o.name]) h2hOdds[o.name]=[];
-      h2hOdds[o.name].push({bookie:bookie.title,odds:o.price});
-    }
-    if (tot) for (const o of tot.outcomes) {
-      const key=`${o.name} ${o.point}`;
-      if (!totalsOdds[key]) totalsOdds[key]=[];
-      totalsOdds[key].push({bookie:bookie.title,odds:o.price,point:o.point});
-    }
-  }
-  const bestH2H = {}, bestTotals = {};
-  for (const [n,l] of Object.entries(h2hOdds)) bestH2H[n]=l.reduce((a,b)=>a.odds>b.odds?a:b);
-  for (const [k,l] of Object.entries(totalsOdds)) bestTotals[k]=l.reduce((a,b)=>a.odds>b.odds?a:b);
-  const homeTeam=match.home_team, awayTeam=match.away_team;
-  const hO=bestH2H[homeTeam]?.odds||2, dO=bestH2H["Draw"]?.odds||3, aO=bestH2H[awayTeam]?.odds||3;
-  const [homePct,drawPct,awayPct] = removeVig([oddsToProb(hO),oddsToProb(dO),oddsToProb(aO)]);
-  return { homeTeam,awayTeam,homePct:Math.round(homePct),drawPct:Math.round(drawPct),awayPct:Math.round(awayPct),bestH2H,bestTotals,bookiesCount:match.bookmakers.length };
-}
-
-// TAVILY
-async function tavilySearch(query) {
-  const res = await fetch(TAVILY_URL, {
-    method:"POST", headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({
-      api_key:TAVILY_KEY,query,search_depth:"advanced",max_results:6,include_answer:true,
-      include_domains:["flashscore.pl","meczyki.pl","sportowefakty.wp.pl","laczynaspilka.pl",
-        "flashscore.com","sofascore.com","transfermarkt.com","fotmob.com"]
-    })
-  });
-  if (!res.ok) return null;
-  return await res.json();
-}
-
-async function gatherData(home, away, league) {
-  const queries = [
-    `${home} ${away} ${league} 2026 forma tabela statystyki kontuzje ostatnie mecze`,
-    `${home} vs ${away} historia starć h2h wyniki`,
-  ];
-  const results = [];
-  for (const q of queries) {
-    try {
-      const data = await tavilySearch(q);
-      if (data?.results) results.push(...data.results.map(r=>r.content).filter(Boolean));
-      if (data?.answer) results.push(data.answer);
-    } catch(e) {}
-  }
-  return results.join("\n\n").slice(0,5000);
-}
-
-// GROQ
-async function callGroq(sys, usr, hist=[]) {
-  const messages=[{role:"system",content:sys},...hist,{role:"user",content:usr}];
-  const res = await fetch(GROQ_URL, {
-    method:"POST",
-    headers:{"Content-Type":"application/json","Authorization":"Bearer "+GROQ_KEY},
-    body:JSON.stringify({model:GROQ_MODEL,messages,temperature:0,max_tokens:3000})
-  });
-  if (!res.ok) { const e=await res.json(); throw new Error(e.error?.message||"Groq blad"); }
-  return (await res.json()).choices[0].message.content;
-}
-
-// WERYFIKACJA SPÓJNOŚCI
-function fixConsistency(data) {
-  const scoreMatch = (data.predicted_score||"").match(/(\d+)\s*[-:]\s*(\d+)/);
-  if (scoreMatch) {
-    const g1=parseInt(scoreMatch[1]), g2=parseInt(scoreMatch[2]), total=g1+g2;
-    data.btts = (g1>0&&g2>0) ? "TAK" : "NIE";
-    data.over25 = total>2 ? "TAK" : "NIE";
-    data.over35 = total>3 ? "TAK" : "NIE";
-  }
-  data.confidence = Math.min(Math.max(parseInt(data.confidence)||6, 4), 9);
-  if (!["NISKIE","SREDNIE","WYSOKIE"].includes(data.risk)) data.risk = "SREDNIE";
-  return data;
-}
-
-// GŁÓWNA ANALIZA
-async function analyzeMatch() {
-  const input = document.getElementById("matchInput").value.trim();
-  if (!input) return;
-  setLoading(true);
-  showLoader(["Szukam meczu w bazach bukmacherów...","Pobieram dane z internetu...","AI analizuje szanse i typuje..."]);
-  const parts=input.split(",");
-  const vsParts=parts[0].trim().split(/\s+vs\.?\s+/i);
-  const home=vsParts[0]?.trim()||parts[0].trim();
-  const away=vsParts[1]?.trim()||"?";
-  const league=parts[1]?.trim()||"";
-  try {
-    setStatus("Szukam kursow...");
-    stepDone(0);
-    const oddsResult = await fetchOdds(home, away, league);
-    let processed = null;
-    if (oddsResult) { processed=processOdds(oddsResult.match); oddsData=processed; }
-    setStatus("Szukam w internecie...");
-    stepDone(1);
-    searchCtx = await gatherData(home, away, league);
-    setStatus("Analizuje...");
-    stepDone(2);
-    const oddsCtx = processed
-      ? `KURSY BUKMACHERSKIE (${processed.bookiesCount} bukmacherow, TheOddsAPI):
-- ${processed.homeTeam}: najlepszy kurs ${processed.bestH2H[processed.homeTeam]?.odds} (${processed.bestH2H[processed.homeTeam]?.bookie})
-- Remis: najlepszy kurs ${processed.bestH2H["Draw"]?.odds} (${processed.bestH2H["Draw"]?.bookie})
-- ${processed.awayTeam}: najlepszy kurs ${processed.bestH2H[processed.awayTeam]?.odds} (${processed.bestH2H[processed.awayTeam]?.bookie})
-- Implied probability: ${processed.homeTeam} ${processed.homePct}%, Remis ${processed.drawPct}%, ${processed.awayTeam} ${processed.awayPct}%
-- Over/Under: ${Object.keys(processed.bestTotals).join(", ")}`
-      : "Kursy bukmacherskie: nie znaleziono meczu w bazach";
-    const sys = `Jestes ekspertem od analizy meczow pilkarskich i value betting. Odpowiadasz WYLACZNIE po polsku.
-Masz PRAWDZIWE kursy z bukmacherow. Implied probability to najdokladniejsza miara szans.
-ZASADY:
-1. Bazuj WYLACZNIE na danych z internetu ktore dostales. NIE wymyslaj zawodnikow ani wynikow.
-2. Jesli nie masz danych o kontuzjach - napisz "Brak aktualnych danych".
-3. LOGIKA BRAMKOWA - policz gole w predicted_score i dopasuj btts/over25/over35:
-   - wynik 1-0: btts=NIE, over25=NIE, over35=NIE
-   - wynik 1-1: btts=TAK, over25=NIE, over35=NIE (tylko 2 gole!)
-   - wynik 2-1: btts=TAK, over25=TAK, over35=NIE
-   - wynik 3-1: btts=TAK, over25=TAK, over35=TAK
-4. tip musi byc KONKRETNY - np. "Ajax wygra" lub "Over 2.5 bramki", nie ogolnikowy.
-Zwroc WYLACZNIE JSON:
-{"home":"...","away":"...","league":"...","home_pct":45,"draw_pct":27,"away_pct":28,"predicted_score":"2-1","tip":"konkretny typ po polsku","risk":"NISKIE","confidence":7,"home_form":["W","D","L","W","W"],"away_form":["L","W","D","L","W"],"home_streak":"seria po polsku","away_streak":"seria po polsku","injuries_home":"lista lub Brak aktualnych danych","injuries_away":"lista lub Brak aktualnych danych","h2h":"historia po polsku","key_facts":["fakt1 po polsku","fakt2","fakt3"],"analysis":"analiza 4-5 zdan po polsku bazujac na danych","btts":"TAK","over25":"TAK","over35":"NIE","best_bet":"najlepszy zaklad z uzasadnieniem po polsku"}`;
-    const prompt = `Mecz: ${home} vs ${away} ${league}\n\n${oddsCtx}\n\nDANE Z INTERNETU (bazuj WYLACZNIE na tych danych):\n${searchCtx}\n\nSprawdz spojnosc btts/over25/over35 z predicted_score. Zwroc JSON.`;
-    const response = await callGroq(sys, prompt);
-    let jsonStr = response.match(/\{[\s\S]*\}/)?.[0];
-    if (!jsonStr) throw new Error("Blad parsowania AI. Sprobuj ponownie.");
-    let data;
-    try { data=JSON.parse(jsonStr); }
-    catch(e) {
-      jsonStr=jsonStr.replace(/,\s*$/,"").replace(/,\s*"[^"]*":\s*$/,"");
-      if (!jsonStr.endsWith("}")) jsonStr+="}";
-      try { data=JSON.parse(jsonStr); }
-      catch(e2) { throw new Error("Niepoprawna odpowiedz AI. Sprobuj ponownie."); }
-    }
-    if (processed) { data.home_pct=processed.homePct; data.draw_pct=processed.drawPct; data.away_pct=processed.awayPct; }
-    data = fixConsistency(data);
-    data.oddsData=processed; data.searchCtx=searchCtx;
-    currentMatch=data; analysisHistory.unshift(data);
-    updateHistory(); displayAnalysis(data);
-    chatHistory=[];
-    document.getElementById("chatMsgs").innerHTML="";
-    const src=processed?`kursow z **${processed.bookiesCount} bukmacherow**`:"danych z internetu";
-    addBotMsg(`Analiza gotowa! Na podstawie ${src}.\n\n Typ: **${data.tip}**\n\nPewnosc: **${data.confidence}/10** · Ryzyko: **${data.risk}**`);
-    switchTab("analysis");
-  } catch(err) {
-    document.getElementById("placeholder").style.display="flex";
-    document.getElementById("analysisContent").style.display="none";
-    addBotMsg("Blad: "+err.message); switchTab("chat");
-  }
-  setLoading(false);
-}
-
-// WYŚWIETLANIE
-function displayAnalysis(d) {
-  document.getElementById("placeholder").style.display="none";
-  const content=document.getElementById("analysisContent"); content.style.display="block";
-  const od=d.oddsData;
-  const rC=d.risk==="NISKIE"?"#2ecc71":d.risk==="SREDNIE"?"#f39c12":"#e74c3c";
-  const cC=d.confidence>=7?"#2ecc71":d.confidence>=5?"#f39c12":"#e74c3c";
-  const tl=d.confidence>=8?"🟢":d.confidence>=6?"🟡":"🔴";
-  const tlDesc=d.confidence>=8?"Silny sygnal - warto rozwazyc":d.confidence>=6?"Umiarkowany sygnal":"Slaby sygnal - ryzykowne";
-  const fd=f=>`<div class="fd ${{W:"fw",D:"fdraw",L:"fl"}[f]||"fq"}">${f}</div>`;
-  let html="";
-  html+=`<div class="card"><h2>${d.home} vs ${d.away}</h2>
-  <div class="card-meta"><span>${d.league||""}</span>${od?`<span class="badge-odds">📊 ${od.bookiesCount} bukm.</span>`:""}<span class="badge-live">✓ Dane live</span></div>
-  <div class="chances-row">
-    <div class="cbox c1"><div class="cl">${d.home}</div><div class="cp">${d.home_pct}%</div><div class="cbw"><div class="cb" style="width:${d.home_pct}%"></div></div></div>
-    <div class="cbox cx"><div class="cl">Remis</div><div class="cp">${d.draw_pct}%</div><div class="cbw"><div class="cb" style="width:${d.draw_pct}%"></div></div></div>
-    <div class="cbox c2"><div class="cl">${d.away}</div><div class="cp">${d.away_pct}%</div><div class="cbw"><div class="cb" style="width:${d.away_pct}%"></div></div></div>
-  </div></div>`;
-  html+=`<div class="verdict"><div class="vl">🎯 Werdykt</div><div class="vtip">${d.tip}</div>
-  <div style="font-size:1.5em;margin:7px 0">${tl} <span style="font-size:0.5em;vertical-align:middle;color:#aaa">${tlDesc}</span></div>
-  <div class="vsub">Wynik: <strong>${d.predicted_score}</strong> · Obie: <strong>${d.btts}</strong> · Over 2.5: <strong>${d.over25}</strong> · Over 3.5: <strong>${d.over35}</strong><br>
-  Ryzyko: <strong style="color:${rC}">${d.risk}</strong> · Pewnosc: <strong style="color:${cC}">${d.confidence}/10</strong></div>
-  <button onclick="saveToDiary()" style="margin-top:9px;background:#1a2a3a;border:1px solid #2a4a6a;color:#5aacf5;border-radius:6px;padding:5px 12px;font-size:0.76em;cursor:pointer">📒 Zapisz do dziennika</button></div>`;
-  if (od) {
-    const hO=od.bestH2H[od.homeTeam],dO=od.bestH2H["Draw"],aO=od.bestH2H[od.awayTeam];
-    html+=`<div class="odds-section"><h3>📈 Kursy bukmacherskie</h3>
-    <div class="market-box"><h4>1X2</h4>
-      <div class="market-row"><span class="market-name">1 — ${od.homeTeam}</span><span><span class="market-odds">${hO?.odds||"?"}</span><span class="market-pct">(${d.home_pct}%)</span>${hO?`<span class="best-odds-badge">${hO.bookie}</span>`:""}</span></div>
-      <div class="market-row"><span class="market-name">X — Remis</span><span><span class="market-odds">${dO?.odds||"?"}</span><span class="market-pct">(${d.draw_pct}%)</span>${dO?`<span class="best-odds-badge">${dO.bookie}</span>`:""}</span></div>
-      <div class="market-row"><span class="market-name">2 — ${od.awayTeam}</span><span><span class="market-odds">${aO?.odds||"?"}</span><span class="market-pct">(${d.away_pct}%)</span>${aO?`<span class="best-odds-badge">${aO.bookie}</span>`:""}</span></div>
-    </div>
-    <div class="market-box"><h4>Over/Under</h4>${Object.entries(od.bestTotals).slice(0,6).map(([k,v])=>`<div class="market-row"><span class="market-name">${k}</span><span><span class="market-odds">${v.odds}</span><span class="best-odds-badge">${v.bookie}</span></span></div>`).join("")}</div>
-    <div class="ibox" style="background:#0d1520;border-color:#1a3a5a">
-      <h3 style="color:#5aacf5">🔍 Sprawdź Value Bet vs STS</h3>
-      <div style="display:flex;gap:7px;margin-bottom:8px">
-        <div class="vig"><label>Kurs 1</label><input type="number" id="sts1" placeholder="${hO?.odds||2.0}" step="0.01" min="1" inputmode="decimal"></div>
-        <div class="vig"><label>Kurs X</label><input type="number" id="stsX" placeholder="${dO?.odds||3.0}" step="0.01" min="1" inputmode="decimal"></div>
-        <div class="vig"><label>Kurs 2</label><input type="number" id="sts2" placeholder="${aO?.odds||3.0}" step="0.01" min="1" inputmode="decimal"></div>
-      </div>
-      <button class="btn-vcheck" onclick="checkValue(${d.home_pct},${d.draw_pct},${d.away_pct})">Sprawdź Value Bet</button>
-      <div class="vres" id="vres"></div>
-    </div></div>`;
-  } else {
-    html+=`<div class="ibox"><h3>💰 Value Bet vs STS</h3>
-    <p style="font-size:0.8em;color:#555;margin-bottom:10px">Kursy sprawiedliwe: 1=${p2o(d.home_pct)} · X=${p2o(d.draw_pct)} · 2=${p2o(d.away_pct)}</p>
-    <div style="display:flex;gap:7px;margin-bottom:8px">
-      <div class="vig"><label>Kurs 1</label><input type="number" id="sts1" placeholder="${p2o(d.home_pct)}" step="0.01" min="1" inputmode="decimal"></div>
-      <div class="vig"><label>Kurs X</label><input type="number" id="stsX" placeholder="${p2o(d.draw_pct)}" step="0.01" min="1" inputmode="decimal"></div>
-      <div class="vig"><label>Kurs 2</label><input type="number" id="sts2" placeholder="${p2o(d.away_pct)}" step="0.01" min="1" inputmode="decimal"></div>
-    </div>
-    <button class="btn-vcheck" onclick="checkValue(${d.home_pct},${d.draw_pct},${d.away_pct})">Sprawdź Value Bet</button>
-    <div class="vres" id="vres"></div></div>`;
-  }
-  if (d.best_bet) html+=`<div class="ibox" style="background:#0d1a2a;border-color:#1a4a6a"><h3 style="color:#5aacf5">💡 Najlepszy zakład</h3><div style="font-size:0.83em;color:#bbb;line-height:1.6">${d.best_bet}</div></div>`;
-  if (d.key_facts?.length) html+=`<div class="ibox"><h3>⚡ Kluczowe fakty</h3>${d.key_facts.map(f=>`<div style="font-size:0.82em;color:#bbb;padding:4px 0;border-bottom:1px solid #1e2130">• ${f}</div>`).join("")}</div>`;
-  html+=`<div class="ibox"><h3>📊 ${d.home}</h3><div class="irow"><span class="ik">Seria</span><span class="iv y">${d.home_streak||"?"}</span></div><div style="font-size:0.7em;color:#555;margin-top:7px">Forma:</div><div class="form-dots">${(d.home_form||[]).map(f=>fd(f)).join("")}</div></div>`;
-  html+=`<div class="ibox"><h3>📊 ${d.away}</h3><div class="irow"><span class="ik">Seria</span><span class="iv y">${d.away_streak||"?"}</span></div><div style="font-size:0.7em;color:#555;margin-top:7px">Forma:</div><div class="form-dots">${(d.away_form||[]).map(f=>fd(f)).join("")}</div></div>`;
-  html+=`<div class="ibox"><h3>🏥 Kontuzje — ${d.home}</h3><div style="font-size:0.82em;color:#aaa;line-height:1.6">${d.injuries_home||"Brak"}</div></div>`;
-  html+=`<div class="ibox"><h3>🏥 Kontuzje — ${d.away}</h3><div style="font-size:0.82em;color:#aaa;line-height:1.6">${d.injuries_away||"Brak"}</div></div>`;
-  html+=`<div class="ibox"><h3>⚔️ H2H</h3><div style="font-size:0.83em;color:#bbb;line-height:1.7">${d.h2h||"Brak"}</div></div>`;
-  html+=`<div class="ibox"><h3>📝 Analiza AI</h3><div style="font-size:0.83em;color:#bbb;line-height:1.7">${d.analysis||"Brak"}</div></div>`;
-  content.innerHTML=html;
-}
-
-function p2o(pct) { return pct>0?(1/(pct/100)).toFixed(2):"-"; }
-function checkValue(p1,px,p2) {
-  const s1=parseFloat(document.getElementById("sts1").value);
-  const sX=parseFloat(document.getElementById("stsX").value);
-  const s2=parseFloat(document.getElementById("sts2").value);
-  const el=document.getElementById("vres");
-  if (isNaN(s1)&&isNaN(sX)&&isNaN(s2)) { el.style.display="block"; el.className="vres nt"; el.innerHTML="⚠️ Wpisz przynajmniej jeden kurs."; return; }
-  const checks=[{l:"1",s:s1,f:1/(p1/100)},{l:"X",s:sX,f:1/(px/100)},{l:"2",s:s2,f:1/(p2/100)}];
-  let lines=[],best=null,bd=0;
-  for (const c of checks) {
-    if (isNaN(c.s)) continue;
-    const dv=((c.s-c.f)/c.f*100).toFixed(1); const iv=c.s>c.f;
-    lines.push(`${iv?"✅":"❌"} <strong>${c.l}</strong>: ${c.s} vs ${c.f.toFixed(2)} → <span style="color:${iv?"#2ecc71":"#e74c3c"}">${iv?"VALUE +":""}${dv}%</span>`);
-    if (iv&&parseFloat(dv)>bd) { bd=parseFloat(dv); best=c.l; }
-  }
-  el.style.display="block";
-  if (best) { el.className="vres vb"; el.innerHTML=`<strong>🎯 VALUE BET!</strong><br><br>${lines.join("<br>")}<br><br><strong>Najlepszy: ${best} (+${bd.toFixed(1)}%)</strong>`; }
-  else { el.className="vres nv"; el.innerHTML=`<strong>⛔ Brak Value Bet</strong><br><br>${lines.join("<br>")}<br><br><span style="color:#aaa">Kursy ponizej wartosci.</span>`; }
-}
-
-// CZAT
-async function sendChat() {
-  const inp=document.getElementById("chatInput"); const msg=inp.value.trim();
-  if (!msg) return; inp.value=""; addUserMsg(msg); document.getElementById("btnSend").disabled=true;
-  const thinking=addBotMsg("...","thinking");
-  const od=currentMatch?.oddsData;
-  const ctx=currentMatch?`Mecz: ${currentMatch.home} vs ${currentMatch.away}. Szanse: ${currentMatch.home_pct}%/${currentMatch.draw_pct}%/${currentMatch.away_pct}%. ${od?`Kursy: 1=${od.bestH2H[od.homeTeam]?.odds} X=${od.bestH2H["Draw"]?.odds} 2=${od.bestH2H[od.awayTeam]?.odds}.`:""} Typ: ${currentMatch.tip}. Analiza: ${currentMatch.analysis}. Dane: ${(currentMatch.searchCtx||"").slice(0,2000)}`:"Brak meczu.";
-  try {
-    chatHistory.push({role:"user",content:msg});
-    const r=await callGroq(`Ekspert pilkarski i value betting. Odpowiadasz WYLACZNIE po polsku, krotko (max 4 zdania). Kontekst: ${ctx}`, msg, chatHistory.slice(-6));
-    chatHistory.push({role:"assistant",content:r}); thinking.remove(); addBotMsg(r);
-  } catch(e) { thinking.remove(); addBotMsg("Blad: "+e.message); }
-  document.getElementById("btnSend").disabled=false;
-}
-function sq(q) { document.getElementById("chatInput").value=q; switchTab("chat"); sendChat(); }
-
-// DZIENNIK
-function saveToDiary() {
-  if (!currentMatch) { alert("Najpierw wykonaj analize meczu."); return; }
-  const diary=JSON.parse(localStorage.getItem("diary")||"[]");
-  diary.unshift({id:Date.now(),date:new Date().toLocaleDateString("pl-PL"),home:currentMatch.home,away:currentMatch.away,league:currentMatch.league||"",tip:currentMatch.tip,predicted_score:currentMatch.predicted_score,confidence:currentMatch.confidence,risk:currentMatch.risk,home_pct:currentMatch.home_pct,draw_pct:currentMatch.draw_pct,away_pct:currentMatch.away_pct,result:null,correct:null});
-  localStorage.setItem("diary",JSON.stringify(diary.slice(0,100)));
-  addBotMsg("Zapisano do dziennika! Po meczu wejdz w **Dziennik** i wpisz wynik.");
-}
-
-function showDiary() {
-  const diary=JSON.parse(localStorage.getItem("diary")||"[]");
-  const resolved=diary.filter(e=>e.correct!==null);
-  const correct=resolved.filter(e=>e.correct===true).length;
-  const pct=resolved.length>0?Math.round(correct/resolved.length*100):0;
-  const pctColor=pct>=55?"#2ecc71":pct>=45?"#f39c12":"#e74c3c";
-  const rows=diary.map((e,i)=>{
-    const tl=e.confidence>=8?"🟢":e.confidence>=6?"🟡":"🔴";
-    const resHtml=e.result?`<span style="color:${e.correct?"#2ecc71":"#e74c3c"};font-size:0.82em">${e.result} ${e.correct?"✅":"❌"}`:"</span>`:`<div style="display:flex;gap:5px"><input type="text" id="dr${i}" placeholder="np. 2-1" style="width:65px;background:#0f1117;border:1px solid #2a2d3a;border-radius:5px;padding:4px 7px;color:#fff;font-size:0.78em;outline:none"><button onclick="saveDiaryResult(${i})" style="background:#2a5abf;color:#fff;border:none;border-radius:5px;padding:4px 9px;font-size:0.76em;cursor:pointer">OK</button></div>`;
-    return `<div style="background:#161920;border:1px solid #2a2d3a;border-radius:10px;padding:11px 14px;margin-bottom:8px"><div style="display:flex;justify-content:space-between;align-items:start;gap:8px"><div style="flex:1"><div style="font-size:0.88em;font-weight:600;color:#fff">${e.home} vs ${e.away}</div><div style="font-size:0.7em;color:#555;margin:2px 0">${e.date} · ${e.league}</div><div style="font-size:0.82em;color:#aaa">${tl} ${e.tip}</div><div style="font-size:0.72em;color:#555">Pewnosc: ${e.confidence}/10 · ${e.risk}</div></div><div style="flex-shrink:0;text-align:right">${resHtml}</div></div></div>`;
-  }).join("")||`<div style="color:#444;text-align:center;padding:20px">Brak zapisanych typow.</div>`;
-  const overlay=document.createElement("div");
-  overlay.id="diaryOverlay";
-  overlay.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,0.9);z-index:1000;overflow-y:auto;padding:16px";
-  overlay.innerHTML=`<div style="max-width:600px;margin:0 auto"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><h2 style="color:#fff;font-size:1em">📒 Dziennik typów</h2><button onclick="document.getElementById('diaryOverlay').remove()" style="background:#333;color:#aaa;border:none;border-radius:6px;padding:6px 12px;cursor:pointer">✕</button></div><div style="background:#0d1f14;border:1px solid #1e5c2a;border-radius:10px;padding:12px;margin-bottom:12px;display:flex;gap:20px;justify-content:center"><div style="text-align:center"><div style="font-size:1.6em;font-weight:bold;color:${pctColor}">${pct}%</div><div style="font-size:0.72em;color:#555">Skutecznosc</div></div><div style="text-align:center"><div style="font-size:1.6em;font-weight:bold;color:#fff">${correct}/${resolved.length}</div><div style="font-size:0.72em;color:#555">Trafione</div></div><div style="text-align:center"><div style="font-size:1.6em;font-weight:bold;color:#aaa">${diary.length}</div><div style="font-size:0.72em;color:#555">Wszystkich</div></div></div>${rows}</div>`;
-  document.body.appendChild(overlay);
-}
-
-function saveDiaryResult(idx) {
-  const inp=document.getElementById("dr"+idx);
-  if (!inp?.value.trim()) return;
-  const diary=JSON.parse(localStorage.getItem("diary")||"[]");
-  if (!diary[idx]) return;
-  diary[idx].result=inp.value.trim();
-  diary[idx].correct=confirm(`Mecz: ${diary[idx].home} vs ${diary[idx].away}\nTyp: ${diary[idx].tip}\nWynik: ${diary[idx].result}\n\nCzy zaklad byl TRAFNY?`);
-  localStorage.setItem("diary",JSON.stringify(diary));
-  document.getElementById("diaryOverlay")?.remove(); showDiary();
-}
-
-// KUPON DNIA
-async function showCouponOfDay() {
-  const overlay=document.createElement("div");
-  overlay.id="couponOverlay";
-  overlay.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,0.9);z-index:1000;overflow-y:auto;padding:16px;display:flex;align-items:center;justify-content:center";
-  overlay.innerHTML=`<div style="text-align:center;color:#5aacf5">⏳ Generuje kupon dnia...</div>`;
-  document.body.appendChild(overlay);
-  try {
-    const LEAGUES=["soccer_epl","soccer_spain_la_liga","soccer_italy_serie_a","soccer_germany_bundesliga","soccer_france_ligue_one","soccer_netherlands_eredivisie","soccer_efl_champ","soccer_uefa_champs_league","soccer_uefa_europa_league","soccer_poland_ekstraklasa","soccer_uefa_nations_league"];
-    const now=new Date(), horizon=new Date(now.getTime()+36*60*60*1000);
-    let candidates=[];
-    for (const lg of LEAGUES) {
-      try {
-        const res=await fetch(`${ODDS_URL}/sports/${lg}/odds/?apiKey=${ODDS_KEY}&regions=eu&markets=h2h,totals&oddsFormat=decimal`);
-        if (!res.ok) continue;
-        const matches=await res.json();
-        for (const m of matches) {
-          const t=new Date(m.commence_time);
-          if (t>=now&&t<=horizon&&m.bookmakers.length>=2) {
-            const p=processOdds(m);
-            candidates.push({home:m.home_team,away:m.away_team,league:m.sport_title||lg,p,
-              time:t.toLocaleString("pl-PL",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})});
-          }
-        }
-      } catch(e) { continue; }
-    }
-    if (!candidates.length) throw new Error("Brak nadchodzacych meczow w dostepnych ligach");
-    const matchList=candidates.slice(0,15).map(c=>`${c.home} vs ${c.away} (${c.league}, ${c.time}): gospodarz ${c.p.homePct}% remis ${c.p.drawPct}% gosc ${c.p.awayPct}%, kursy: 1=${c.p.bestH2H[c.p.homeTeam]?.odds||"?"} X=${c.p.bestH2H["Draw"]?.odds||"?"} 2=${c.p.bestH2H[c.p.awayTeam]?.odds||"?"}`).join("\n");
-    const couponSys=`Jestes ekspertem value betting. Odpowiadasz WYLACZNIE po polsku. Zwroc TYLKO JSON bez zadnego tekstu przed ani po. Wybierz dokladnie 3 mecze. Kazdy typ musi byc inny (nie mozna dac 3x Over 2.5). Format: {"picks":[{"match":"Druzyna A vs Druzyna B","league":"liga","time":"DD.MM HH:MM","tip":"konkretny zaklad po polsku","odds":2.10,"reason":"krotkie uzasadnienie po polsku","confidence":7}],"total_odds":5.50,"win_probability":18,"summary":"1-2 zdania po polsku"}`;
-    const response=await callGroq(couponSys,`Mecze dostepne:\n${matchList}\n\nWybierz 3 najlepsze zaklady i zwroc JSON.`);
-    const jm=response.match(/\{[\s\S]*\}/)?.[0];
-    if (!jm) throw new Error("Blad AI - brak JSON w odpowiedzi");
-    const coupon=JSON.parse(jm);
-    const picksHtml=(coupon.picks||[]).map(p=>`<div style="background:#0f1117;border:1px solid #2a2d3a;border-radius:10px;padding:12px;margin-bottom:10px"><div style="font-size:0.9em;font-weight:600;color:#fff">${p.match}</div><div style="font-size:0.72em;color:#555;margin-bottom:7px">${p.league} · ${p.time}</div><div style="display:flex;justify-content:space-between;align-items:center"><div><div style="font-size:0.9em;color:#2ecc71;font-weight:bold">${p.tip}</div><div style="font-size:0.78em;color:#666;margin-top:2px">${p.reason}</div></div><div style="text-align:right"><div style="font-size:1.2em;font-weight:bold;color:#fff">@${p.odds}</div><div style="font-size:0.7em;color:#555">pewnosc ${p.confidence}/10</div></div></div></div>`).join("");
-    overlay.innerHTML=`<div style="max-width:580px;width:100%"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><h2 style="color:#fff;font-size:1em">🏆 Kupon dnia</h2><button onclick="document.getElementById('couponOverlay').remove()" style="background:#333;color:#aaa;border:none;border-radius:6px;padding:6px 12px;cursor:pointer">✕</button></div><div style="background:#0d1f14;border:1px solid #1e5c2a;border-radius:10px;padding:12px;margin-bottom:12px;display:flex;gap:16px;justify-content:center"><div style="text-align:center"><div style="font-size:1.5em;font-weight:bold;color:#2ecc71">@${typeof coupon.total_odds==="number"?coupon.total_odds.toFixed(2):coupon.total_odds}</div><div style="font-size:0.72em;color:#555">Łączny kurs</div></div><div style="text-align:center"><div style="font-size:1.5em;font-weight:bold;color:#f39c12">${coupon.win_probability}%</div><div style="font-size:0.72em;color:#555">Szansa</div></div></div>${picksHtml}<div style="background:#1a1a0d;border:1px solid #3a3a1a;border-radius:8px;padding:10px;font-size:0.8em;color:#888">💡 ${coupon.summary}</div><div style="margin-top:8px;font-size:0.7em;color:#444;text-align:center">⚠️ Analiza informacyjna. Obstawiaj odpowiedzialnie.</div></div>`;
-  } catch(err) {
-    overlay.innerHTML=`<div style="text-align:center"><div style="color:#e74c3c;margin-bottom:12px">❌ ${err.message}</div><button onclick="document.getElementById('couponOverlay').remove()" style="background:#333;color:#aaa;border:none;border-radius:6px;padding:8px 16px;cursor:pointer">Zamknij</button></div>`;
-  }
-}
-
-// HISTORIA
-function updateHistory() {
-  const el=document.getElementById("historyContent");
-  if (!analysisHistory.length) { el.innerHTML="<div class='placeholder'><div class='ico'>🕐</div><p>Brak historii.</p></div>"; return; }
-  el.innerHTML=analysisHistory.map((m,i)=>`<div class="hi-item" onclick="loadHistory(${i})"><div class="hi-teams">${m.home} vs ${m.away}</div><div class="hi-league">${m.league||""} ${m.oddsData?"· 📊":"· 🌐"} · pewnosc ${m.confidence}/10</div><div class="hi-odds"><div class="hp hp1">1: ${m.home_pct}%</div><div class="hp hpx">X: ${m.draw_pct}%</div><div class="hp hp2">2: ${m.away_pct}%</div></div></div>`).join("");
-}
-function loadHistory(i) { currentMatch=analysisHistory[i]; displayAnalysis(currentMatch); switchTab("analysis"); }
-
-let loaderData=[];
-function showLoader(steps) {
-  loaderData=steps.map(s=>({text:s,done:false}));
-  document.getElementById("placeholder").style.display="none";
-  const c=document.getElementById("analysisContent"); c.style.display="block";
-  c.innerHTML=`<div class="loader"><div class="lspin"></div><div>${loaderData.map((s,i)=>`<div class="lstep ${i===0?"active":""}" id="ls${i}">○ ${s.text}</div>`).join("")}</div></div>`;
-}
-function stepDone(i) {
-  loaderData[i].done=true;
-  const el=document.getElementById("ls"+i); if (el) { el.className="lstep done"; el.innerHTML="✓ "+loaderData[i].text; }
-  const next=document.getElementById("ls"+(i+1)); if (next) { next.className="lstep active"; }
-}
-function setLoading(on) {
-  document.getElementById("btnAnalyze").disabled=on;
-  document.getElementById("btnAnalyze").textContent=on?"⏳":"🔍";
-  document.getElementById("spinner").classList.toggle("on",on);
-  setStatus(on?"Analizuje...":"Gotowy");
-}
-function setStatus(msg) { document.getElementById("statusBar").textContent=msg; }
-function addBotMsg(text,cls="") {
-  const msgs=document.getElementById("chatMsgs"); const div=document.createElement("div");
-  div.className="msg bot"+(cls?" "+cls:"");
-  div.innerHTML=text.replace(/\*\*(.*?)\*\*/g,"<strong>$1</strong>").replace(/\n/g,"<br>");
-  msgs.appendChild(div); msgs.scrollTop=msgs.scrollHeight; return div;
-}
-function addUserMsg(text) {
-  const msgs=document.getElementById("chatMsgs"); const div=document.createElement("div");
-  div.className="msg user"; div.textContent=text; msgs.appendChild(div); msgs.scrollTop=msgs.scrollHeight;
-}
-
-switchTab("analysis");
-if (!localStorage.getItem("GROQ_KEY")||!localStorage.getItem("TAVILY_KEY")||!localStorage.getItem("ODDS_KEY")) showSetup();
-
-function showSetup() {
-  document.getElementById("panel-analysis").innerHTML=`<div style="padding:16px"><div style="background:#161920;border:1px solid #2a2d3a;border-radius:12px;padding:18px;margin-bottom:12px"><h2 style="font-size:1em;color:#fff;margin-bottom:6px">⚙️ Konfiguracja</h2><p style="font-size:0.8em;color:#666;margin-bottom:14px">Wpisz klucze API raz — zostana zapamietane na tym urzadzeniu.</p><div style="margin-bottom:10px"><label style="font-size:0.72em;color:#555;display:block;margin-bottom:4px">KLUCZ GROQ AI</label><input id="sg" type="password" placeholder="gsk_..." style="width:100%;background:#0f1117;border:1px solid #2a2d3a;border-radius:8px;padding:9px 11px;color:#fff;font-size:0.86em;outline:none"></div><div style="margin-bottom:10px"><label style="font-size:0.72em;color:#555;display:block;margin-bottom:4px">KLUCZ TAVILY</label><input id="st" type="password" placeholder="tvly-..." style="width:100%;background:#0f1117;border:1px solid #2a2d3a;border-radius:8px;padding:9px 11px;color:#fff;font-size:0.86em;outline:none"></div><div style="margin-bottom:14px"><label style="font-size:0.72em;color:#555;display:block;margin-bottom:4px">KLUCZ THE ODDS API</label><input id="so" type="password" placeholder="0c8b..." style="width:100%;background:#0f1117;border:1px solid #2a2d3a;border-radius:8px;padding:9px 11px;color:#fff;font-size:0.86em;outline:none"></div><button onclick="saveSetup()" style="width:100%;background:#2a5abf;color:#fff;border:none;border-radius:8px;padding:11px;font-size:0.88em;font-weight:600;cursor:pointer">Zapisz i uruchom</button></div></div>`;
-}
-function saveSetup() {
-  const g=document.getElementById("sg").value.trim(),t=document.getElementById("st").value.trim(),o=document.getElementById("so").value.trim();
-  if (!g||!t||!o) { alert("Wpisz wszystkie 3 klucze!"); return; }
-  localStorage.setItem("GROQ_KEY",g); localStorage.setItem("TAVILY_KEY",t); localStorage.setItem("ODDS_KEY",o);
-  location.reload();
-}
-
-const LEAGUE_MAP = {
-  "la liga":"soccer_spain_la_liga","la liga 2":"soccer_spain_segunda_division",
-  "segunda":"soccer_spain_segunda_division","segunda division":"soccer_spain_segunda_division",
-  "premier league":"soccer_epl","epl":"soccer_epl","serie a":"soccer_italy_serie_a",
-  "bundesliga":"soccer_germany_bundesliga","ligue 1":"soccer_france_ligue_one",
-  "eredivisie":"soccer_netherlands_eredivisie","championship":"soccer_efl_champ",
-  "champions league":"soccer_uefa_champs_league","europa league":"soccer_uefa_europa_league",
-  "copa del rey":"soccer_spain_copa_del_rey","league 1":"soccer_england_league1",
-  "league 2":"soccer_england_league2","nations league":"soccer_uefa_nations_league",
-  "nations":"soccer_uefa_nations_league",
-  // POLSKA
-  "ekstraklasa":"soccer_poland_ekstraklasa","polska":"soccer_poland_ekstraklasa",
-  "pko ekstraklasa":"soccer_poland_ekstraklasa",
-  // POZOSTAŁE
-  "eliteserien":"soccer_norway_eliteserien","allsvenskan":"soccer_sweden_allsvenskan",
-  "super league greece":"soccer_greece_super_league",
-  "primeira liga":"soccer_portugal_primeira_liga",
-  "scottish premiership":"soccer_spl","scotland":"soccer_spl",
-  "copa libertadores":"soccer_conmebol_copa_libertadores",
-  "brasileirao":"soccer_brazil_campeonato","mls":"soccer_usa_mls",
-  "liga mx":"soccer_mexico_ligamx","super lig":"soccer_turkey_super_lig",
 };
 
 let currentMatch = null;
@@ -1079,6 +610,183 @@ function saveSetup() {
   localStorage.setItem("TAVILY_KEY", t);
   localStorage.setItem("ODDS_KEY", o);
   location.reload();
+}
+
+// ============================================================
+// WERYFIKACJA SPÓJNOŚCI
+// ============================================================
+function fixConsistency(data) {
+  const m = (data.predicted_score||"").match(/(\d+)\s*[-:]\s*(\d+)/);
+  if (m) {
+    const g1=parseInt(m[1]), g2=parseInt(m[2]), total=g1+g2;
+    data.btts = (g1>0&&g2>0) ? "TAK" : "NIE";
+    data.over25 = total>2 ? "TAK" : "NIE";
+    data.over35 = total>3 ? "TAK" : "NIE";
+  }
+  data.confidence = Math.min(Math.max(parseInt(data.confidence)||6, 4), 9);
+  if (!["NISKIE","SREDNIE","WYSOKIE"].includes(data.risk)) data.risk = "SREDNIE";
+  return data;
+}
+
+// ============================================================
+// DZIENNIK TYPÓW
+// ============================================================
+function saveToDiary() {
+  if (!currentMatch) { alert("Najpierw wykonaj analizę meczu."); return; }
+  const diary = JSON.parse(localStorage.getItem("diary")||"[]");
+  diary.unshift({
+    id: Date.now(), date: new Date().toLocaleDateString("pl-PL"),
+    home: currentMatch.home, away: currentMatch.away, league: currentMatch.league||"",
+    tip: currentMatch.tip, predicted_score: currentMatch.predicted_score,
+    confidence: currentMatch.confidence, risk: currentMatch.risk,
+    home_pct: currentMatch.home_pct, draw_pct: currentMatch.draw_pct, away_pct: currentMatch.away_pct,
+    result: null, correct: null
+  });
+  localStorage.setItem("diary", JSON.stringify(diary.slice(0,100)));
+  addBotMsg("✅ Zapisano do dziennika! Po meczu wejdź w **📒 Dziennik** i wpisz wynik.");
+}
+
+function showDiary() {
+  const diary = JSON.parse(localStorage.getItem("diary")||"[]");
+  const resolved = diary.filter(e=>e.correct!==null);
+  const correct  = resolved.filter(e=>e.correct===true).length;
+  const pct      = resolved.length>0 ? Math.round(correct/resolved.length*100) : 0;
+  const pctColor = pct>=55?"#2ecc71":pct>=45?"#f39c12":"#e74c3c";
+  const rows = diary.map((e,i) => {
+    const tl = e.confidence>=8?"🟢":e.confidence>=6?"🟡":"🔴";
+    const resHtml = e.result
+      ? `<span style="color:${e.correct?"#2ecc71":"#e74c3c"};font-size:0.82em">${e.result} ${e.correct?"✅":"❌"}</span>`
+      : `<div style="display:flex;gap:5px"><input type="text" id="dr${i}" placeholder="np. 2-1" style="width:65px;background:#0f1117;border:1px solid #2a2d3a;border-radius:5px;padding:4px 7px;color:#fff;font-size:0.78em;outline:none"><button onclick="saveDiaryResult(${i})" style="background:#2a5abf;color:#fff;border:none;border-radius:5px;padding:4px 9px;font-size:0.76em;cursor:pointer">OK</button></div>`;
+    return `<div style="background:#161920;border:1px solid #2a2d3a;border-radius:10px;padding:11px 14px;margin-bottom:8px">
+      <div style="display:flex;justify-content:space-between;align-items:start;gap:8px">
+        <div style="flex:1">
+          <div style="font-size:0.88em;font-weight:600;color:#fff">${e.home} vs ${e.away}</div>
+          <div style="font-size:0.7em;color:#555;margin:2px 0">${e.date} · ${e.league}</div>
+          <div style="font-size:0.82em;color:#aaa">${tl} ${e.tip}</div>
+          <div style="font-size:0.72em;color:#555">Pewność: ${e.confidence}/10 · ${e.risk}</div>
+        </div>
+        <div style="flex-shrink:0">${resHtml}</div>
+      </div>
+    </div>`;
+  }).join("") || `<div style="color:#444;text-align:center;padding:20px">Brak zapisanych typów.</div>`;
+
+  const overlay = document.createElement("div");
+  overlay.id = "diaryOverlay";
+  overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.9);z-index:1000;overflow-y:auto;padding:16px";
+  overlay.innerHTML = `<div style="max-width:600px;margin:0 auto">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+      <h2 style="color:#fff;font-size:1em">📒 Dziennik typów</h2>
+      <button onclick="document.getElementById('diaryOverlay').remove()" style="background:#333;color:#aaa;border:none;border-radius:6px;padding:6px 12px;cursor:pointer">✕ Zamknij</button>
+    </div>
+    <div style="background:#0d1f14;border:1px solid #1e5c2a;border-radius:10px;padding:12px;margin-bottom:12px;display:flex;gap:20px;justify-content:center">
+      <div style="text-align:center"><div style="font-size:1.6em;font-weight:bold;color:${pctColor}">${pct}%</div><div style="font-size:0.72em;color:#555">Skuteczność</div></div>
+      <div style="text-align:center"><div style="font-size:1.6em;font-weight:bold;color:#fff">${correct}/${resolved.length}</div><div style="font-size:0.72em;color:#555">Trafione</div></div>
+      <div style="text-align:center"><div style="font-size:1.6em;font-weight:bold;color:#aaa">${diary.length}</div><div style="font-size:0.72em;color:#555">Wszystkich</div></div>
+    </div>
+    ${rows}
+  </div>`;
+  document.body.appendChild(overlay);
+}
+
+function saveDiaryResult(idx) {
+  const inp = document.getElementById("dr"+idx);
+  if (!inp?.value.trim()) return;
+  const diary = JSON.parse(localStorage.getItem("diary")||"[]");
+  if (!diary[idx]) return;
+  diary[idx].result = inp.value.trim();
+  diary[idx].correct = confirm(`Mecz: ${diary[idx].home} vs ${diary[idx].away}\nTyp: ${diary[idx].tip}\nWynik: ${diary[idx].result}\n\nCzy zakład był TRAFNY?`);
+  localStorage.setItem("diary", JSON.stringify(diary));
+  document.getElementById("diaryOverlay")?.remove();
+  showDiary();
+}
+
+// ============================================================
+// KUPON DNIA
+// ============================================================
+async function showCouponOfDay() {
+  const overlay = document.createElement("div");
+  overlay.id = "couponOverlay";
+  overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.9);z-index:1000;overflow-y:auto;padding:16px;display:flex;align-items:center;justify-content:center";
+  overlay.innerHTML = `<div style="text-align:center;color:#5aacf5">⏳ Generuję kupon...<br><small style="color:#555">Pobieram nadchodzące mecze</small></div>`;
+  document.body.appendChild(overlay);
+
+  try {
+    const LEAGUES = ["soccer_epl","soccer_spain_la_liga","soccer_italy_serie_a","soccer_germany_bundesliga","soccer_france_ligue_one","soccer_netherlands_eredivisie","soccer_efl_champ","soccer_uefa_champs_league","soccer_uefa_europa_league","soccer_poland_ekstraklasa","soccer_uefa_nations_league"];
+    const now = new Date();
+    let candidates = [];
+
+    for (const lg of LEAGUES) {
+      try {
+        const res = await fetch(`${ODDS_URL}/sports/${lg}/odds/?apiKey=${ODDS_KEY}&regions=eu&markets=h2h,totals&oddsFormat=decimal`);
+        if (!res.ok) continue;
+        const matches = await res.json();
+        for (const m of matches) {
+          const t = new Date(m.commence_time);
+          if (t >= now && m.bookmakers.length >= 2) {
+            const p = processOdds(m);
+            candidates.push({
+              home: m.home_team, away: m.away_team, league: m.sport_title||lg, p,
+              time: t.toLocaleString("pl-PL",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}),
+              ts: t.getTime()
+            });
+          }
+        }
+      } catch(e) { continue; }
+    }
+
+    if (!candidates.length) throw new Error("Brak nadchodzących meczów w dostępnych ligach");
+
+    // Sortuj po czasie i weź pierwsze 20
+    candidates.sort((a,b) => a.ts - b.ts);
+    const matchList = candidates.slice(0,20).map(c =>
+      `${c.home} vs ${c.away} (${c.league}, ${c.time}): gospodarz ${c.p.homePct}% remis ${c.p.drawPct}% gosc ${c.p.awayPct}%, kursy: 1=${c.p.bestH2H[c.p.homeTeam]?.odds||"?"} X=${c.p.bestH2H["Draw"]?.odds||"?"} 2=${c.p.bestH2H[c.p.awayTeam]?.odds||"?"}`
+    ).join("\n");
+
+    const couponSys = `Jestes ekspertem value betting. Odpowiadasz WYLACZNIE po polsku. Zwroc TYLKO JSON bez zadnego tekstu przed ani po. Wybierz dokladnie 3 mecze z roznych lig. Kazdy typ musi byc inny (nie mozna dac 3x Over 2.5). Format:
+{"picks":[{"match":"Druzyna A vs Druzyna B","league":"liga","time":"DD.MM HH:MM","tip":"konkretny zaklad po polsku","odds":2.10,"reason":"krotkie uzasadnienie po polsku","confidence":7}],"total_odds":5.50,"win_probability":18,"summary":"1-2 zdania po polsku o kuponie"}`;
+
+    const response = await callGroq(couponSys,
+      `Mecze dostepne:\n${matchList}\n\nWybierz 3 najlepsze zaklady i zwroc JSON.`
+    );
+
+    const jm = response.match(/\{[\s\S]*\}/)?.[0];
+    if (!jm) throw new Error("AI nie zwróciło poprawnego JSON");
+    const coupon = JSON.parse(jm);
+
+    const picksHtml = (coupon.picks||[]).map(p => `
+      <div style="background:#0f1117;border:1px solid #2a2d3a;border-radius:10px;padding:12px;margin-bottom:10px">
+        <div style="font-size:0.9em;font-weight:600;color:#fff">${p.match}</div>
+        <div style="font-size:0.72em;color:#555;margin-bottom:7px">${p.league} · ${p.time}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <div style="font-size:0.9em;color:#2ecc71;font-weight:bold">${p.tip}</div>
+            <div style="font-size:0.78em;color:#666;margin-top:2px">${p.reason}</div>
+          </div>
+          <div style="text-align:right">
+            <div style="font-size:1.2em;font-weight:bold;color:#fff">@${p.odds}</div>
+            <div style="font-size:0.7em;color:#555">pewność ${p.confidence}/10</div>
+          </div>
+        </div>
+      </div>`).join("");
+
+    overlay.innerHTML = `<div style="max-width:580px;width:100%">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+        <h2 style="color:#fff;font-size:1em">🏆 Kupon dnia</h2>
+        <button onclick="document.getElementById('couponOverlay').remove()" style="background:#333;color:#aaa;border:none;border-radius:6px;padding:6px 12px;cursor:pointer">✕</button>
+      </div>
+      <div style="background:#0d1f14;border:1px solid #1e5c2a;border-radius:10px;padding:12px;margin-bottom:12px;display:flex;gap:16px;justify-content:center">
+        <div style="text-align:center"><div style="font-size:1.5em;font-weight:bold;color:#2ecc71">@${typeof coupon.total_odds==="number"?coupon.total_odds.toFixed(2):coupon.total_odds||"?"}</div><div style="font-size:0.72em;color:#555">Łączny kurs</div></div>
+        <div style="text-align:center"><div style="font-size:1.5em;font-weight:bold;color:#f39c12">${coupon.win_probability||"?"}%</div><div style="font-size:0.72em;color:#555">Szansa wygranej</div></div>
+        <div style="text-align:center"><div style="font-size:1.5em;font-weight:bold;color:#aaa">${coupon.picks?.length||0}</div><div style="font-size:0.72em;color:#555">Zakładów</div></div>
+      </div>
+      ${picksHtml}
+      <div style="background:#1a1a0d;border:1px solid #3a3a1a;border-radius:8px;padding:10px;font-size:0.8em;color:#888">💡 ${coupon.summary||""}</div>
+      <div style="margin-top:8px;font-size:0.7em;color:#444;text-align:center">⚠️ Analiza informacyjna. Obstawiaj odpowiedzialnie.</div>
+    </div>`;
+
+  } catch(err) {
+    overlay.innerHTML = `<div style="text-align:center"><div style="color:#e74c3c;margin-bottom:12px">❌ ${err.message}</div><button onclick="document.getElementById('couponOverlay').remove()" style="background:#333;color:#aaa;border:none;border-radius:6px;padding:8px 16px;cursor:pointer">Zamknij</button></div>`;
+  }
 }
 </script>
 </body>
